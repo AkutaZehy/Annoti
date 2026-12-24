@@ -33,6 +33,8 @@ CLAUDE.md
 # Wails
 /build/bin/
 /frontend/.pnpm-store/
+/.task/
+/.wails/
 
 # Wails 构建缓存
 frontend/package.json.md5

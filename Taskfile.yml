@@ -1,0 +1,33 @@
+version: '3'
+
+vars:
+  APP_NAME: "annoti"
+  BIN_DIR: "build/bin"
+  PACKAGE_MANAGER: 'pnpm'
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 5173}}'
+  GOOS: '{{.GOOS | default OS}}'
+
+includes:
+  common: ./build/Taskfile.yml
+  windows: ./build/windows/Taskfile.yml
+
+tasks:
+  build:
+    summary: Builds the application
+    cmds:
+      - task: "{{.GOOS}}:build"
+
+  run:
+    summary: Runs the application
+    cmds:
+      - task: "{{.GOOS}}:run"
+
+  dev:
+    summary: Runs the application in development mode (Go rebuild + Vite HMR)
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  bindings:
+    summary: Regenerates TypeScript bindings from Go services
+    cmds:
+      - wails3 generate bindings -ts -i

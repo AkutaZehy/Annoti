@@ -1,35 +1,25 @@
 # Build Directory
 
-The build directory is used to house all the build files and assets for your application. 
+Wails v3 构建资源目录。
 
-The structure is:
+- `appicon.png`：应用图标源（1024x1024）
+- `config.yml`：应用元数据（productName / version / companyName…）与 `wails3 dev` 配置
+- `Taskfile.yml`：通用构建任务（前端构建、bindings 生成、依赖安装）
+- `windows/`：Windows 产物
+  - `icon.ico`：exe 图标（`wails3 generate syso -icon`）
+  - `info.json`：版本资源（ProductVersion / CompanyName 等，tag 对应版本）
+  - `wails.exe.manifest`：DPI / 权限清单（asInvoker、per-monitor-v2）
+  - `Taskfile.yml`：Windows 构建任务（`wails3 task windows:build`、`generate:syso`）
+- `bin/`：输出目录（`annoti.exe`，git 忽略）
+- `dist/`：发布产物（git 忽略）
 
-* bin - Output directory
-* darwin - macOS specific files
-* windows - Windows specific files
+## 常用命令
 
-## Mac
-
-The `darwin` directory holds files specific to Mac builds.
-These may be customised and used as part of the build. To return these files to the default state, simply delete them
-and
-build with `wails build`.
-
-The directory contains the following files:
-
-- `Info.plist` - the main plist file used for Mac builds. It is used when building using `wails build`.
-- `Info.dev.plist` - same as the main plist file but used when building using `wails dev`.
-
-## Windows
-
-The `windows` directory contains the manifest and rc files used when building with `wails build`.
-These may be customised for your application. To return these files to the default state, simply delete them and
-build with `wails build`.
-
-- `icon.ico` - The icon used for the application. This is used when building using `wails build`. If you wish to
-  use a different icon, simply replace this file with your own. If it is missing, a new `icon.ico` file
-  will be created using the `appicon.png` file in the build directory.
-- `installer/*` - The files used to create the Windows installer. These are used when building using `wails build`.
-- `info.json` - Application details used for Windows builds. The data here will be used by the Windows installer,
-  as well as the application itself (right click the exe -> properties -> details)
-- `wails.exe.manifest` - The main application manifest file.
+```bash
+wails3 task dev            # 开发模式（Go 热重建 + Vite HMR）
+wails3 task build          # 生产构建 → build/bin/annoti.exe
+wails3 generate bindings -ts -i   # Go 服务方法变更后重新生成前端绑定
+wails3 generate syso -arch amd64 -icon build/windows/icon.ico \
+  -manifest build/windows/wails.exe.manifest -info build/windows/info.json \
+  -out rsrc_windows_amd64.syso    # 更新版本资源
+```

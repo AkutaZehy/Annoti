@@ -1,0 +1,42 @@
+# Annoti Wails v3 构建配置。
+# 更新 info / fileAssociations 后运行 `wails3 task common:update:build-assets`
+# 同步 build/windows 下的资源（会覆盖手工改动）。
+version: '3'
+
+info:
+  companyName: "Akuta Zehy"
+  productName: "Annoti"
+  productIdentifier: "com.akutazehy.annoti"
+  description: "Annoti - 本地文档批注工具"
+  copyright: "Copyright (C) 2026 Akuta Zehy. MIT License."
+  comments: "Annoti 2.2.0-alpha - local document annotation (Wails v3 + Go)"
+  version: "2.2.0-alpha"
+
+# 开发模式配置（wails3 dev）
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend
+      - build/bin
+      - build/dist
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+    git_ignore: true
+  executes:
+    - cmd: wails3 build DEV=true
+      type: blocking
+    - cmd: wails3 task common:dev:frontend
+      type: background
+    - cmd: wails3 task run
+      type: primary
+      exit_policy: shutdown

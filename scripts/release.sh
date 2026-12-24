@@ -9,12 +9,13 @@
 #
 #   scripts/release.sh --notes <发布说明.md> [--prerelease]
 #       正式发布。前置条件（人工完成，见 doc/RELEASE.md）：
-#         1) winres/winres.json 版本块、wails.json info、README 已更新
-#         2) go-winres make --arch amd64 重新生成 rsrc_windows_amd64.syso 并已提交
+#         1) build/config.yml 的 info.version、build/windows/info.json、README 已更新
+#         2) wails3 generate syso 重新生成 rsrc_windows_amd64.syso 并已提交
 #         3) git tag -a vX.Y.Z -m "..." 且已推送（tag 是版本号唯一事实来源）
 #         4) HEAD 恰好在 tag 上（main 出新版 / release/v1 出补丁）
 #
-# 依赖：git, go, pnpm, gh, powershell, go-winres（默认 %USERPROFILE%\go\bin）
+# 依赖：git, go 1.26+, wails3 v3（go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0）,
+#       pnpm, gh, powershell
 # ============================================================================
 
 set -euo pipefail
@@ -63,13 +64,24 @@ fi
 # ------------------------------------------------------------ [2/9] 版本来源
 echo "==> [2/9] 读取版本（tag 是唯一事实来源）"
 # 用 node 解析而非 powershell：后者对 UTF-8 无 BOM 文件按 ANSI 读，中文值会破坏 JSON
-VER="$(node -p "require('./winres/winres.json').RT_VERSION['#1']['0000'].info['0409'].ProductVersion")"
+VER="$(node -p "require('./build/windows/info.json').info['0409'].ProductVersion")"
 if [[ -z "$VER" ]]; then
-  echo "✗ 未能从 winres/winres.json 读取 ProductVersion"
+  echo "✗ 未能从 build/windows/info.json 读取 ProductVersion"
+  exit 1
+fi
+CFG_VER="$(node -e "const fs=require('fs');const m=fs.readFileSync('build/config.yml','utf8').match(/^\s+version:\s*\"?([^\"\n#]+)\"?/m);console.log(m?m[1].trim():'')")"
+if [[ "$CFG_VER" != "$VER" ]]; then
+  echo "✗ build/config.yml info.version='$CFG_VER' 与 build/windows/info.json ProductVersion='$VER' 不一致"
   exit 1
 fi
 TAG_EXPECTED="v$VER"
-echo "    winres ProductVersion = $VER"
+echo "    ProductVersion = $VER（config.yml 与 info.json 一致）"
+
+WAILS3="$(command -v wails3 || echo "$HOME/go/bin/wails3.exe")"
+if [[ ! -x "$WAILS3" ]]; then
+  echo "✗ 找不到 wails3（预期 $HOME/go/bin/wails3.exe；go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0）"
+  exit 1
+fi
 
 # ------------------------------------------------------------ [3/9] tag 校验
 echo "==> [3/9] tag 校验"
@@ -98,34 +110,45 @@ else
 fi
 
 # ---------------------------------------------------------------- [5/9] 质量门
-echo "==> [5/9] 质量门（go test / vitest / eslint / vue-tsc + vite build）"
+echo "==> [5/9] 质量门（go test / bindings / vitest / eslint / vue-tsc + vite build）"
 go test ./...
+"$WAILS3" generate bindings -ts -i >/dev/null
+if [[ -n "$(git status --porcelain -- frontend/bindings)" ]]; then
+  if [[ "$MODE" == "release" ]]; then
+    echo "✗ frontend/bindings 与 Go 服务不同步。"
+    echo "  请运行 wails3 generate bindings -ts -i 重新生成并提交后再发布（dry-run 已还原）。"
+    git checkout -- frontend/bindings
+    exit 1
+  fi
+  echo "⚠ frontend/bindings 有差异（dry-run 已还原；请提交后再发布）"
+  git checkout -- frontend/bindings
+else
+  echo "    bindings 与 Go 服务同步"
+fi
 (cd frontend && pnpm install --frozen-lockfile && pnpm test && pnpm exec eslint . && pnpm build)
 
 # ------------------------------------------------------- [6/9] 版本资源同步检查
-echo "==> [6/9] 版本资源同步检查（go-winres make）"
-GO_WINRES="$(command -v go-winres || echo "$HOME/go/bin/go-winres.exe")"
-if [[ ! -x "$GO_WINRES" ]]; then
-  echo "✗ 找不到 go-winres（预期 $HOME/go/bin/go-winres.exe）"
-  exit 1
-fi
-# 注意：是 make（读 winres.json 全量生成），不是 simply（简化模式，不带版本信息）
-"$GO_WINRES" make --arch amd64
+echo "==> [6/9] 版本资源同步检查（wails3 generate syso）"
+"$WAILS3" generate syso -arch amd64 \
+  -icon build/windows/icon.ico \
+  -manifest build/windows/wails.exe.manifest \
+  -info build/windows/info.json \
+  -out rsrc_windows_amd64.syso
 if [[ -n "$(git status --porcelain -- rsrc_windows_amd64.syso)" ]]; then
   if [[ "$MODE" == "release" ]]; then
-    echo "✗ rsrc_windows_amd64.syso 与 winres/winres.json 不同步。"
-    echo "  请运行 go-winres simply 重新生成、提交、重打 tag 后再发布。"
+    echo "✗ rsrc_windows_amd64.syso 与 build/windows/info.json 不同步。"
+    echo "  请运行 wails3 generate syso 重新生成、提交、重打 tag 后再发布。"
     exit 1
   fi
-  echo "⚠ syso 相对 winres.json 有差异（dry-run 已还原）"
+  echo "⚠ syso 相对 info.json 有差异（dry-run 已还原）"
   git checkout -- rsrc_windows_amd64.syso
 else
-  echo "    syso 与 winres.json 同步"
+  echo "    syso 与 info.json 同步"
 fi
 
 # ------------------------------------------------------------------ [7/9] 构建
 echo "==> [7/9] 构建 annoti.exe"
-go build -tags desktop,production -trimpath -ldflags "-s -w -H windowsgui" -o build/bin/annoti.exe .
+go build -tags production -trimpath -ldflags "-s -w -H windowsgui" -o build/bin/annoti.exe .
 
 # ------------------------------------------------------------------ [8/9] 冒烟
 echo "==> [8/9] 冒烟（版本资源嵌入 + 启动窗口标题）"
