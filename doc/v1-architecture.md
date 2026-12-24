@@ -1,6 +1,9 @@
 # Annoti V1 架构文档
 
 本文档记录 V1 重做（Tauri → Wails v2）的架构决策与实现方式。
+2026-12 桌面壳已升级到 **Wails v3**（`application.New` + `Service`、`wails3` CLI、Taskfile
+构建、`@wailsio/runtime` 与 `frontend/bindings`）；下文并存之处以 v3 实现为准，
+迁移要点见文末第 7 节。
 
 *文档日期: 2026-09-12*
 
@@ -25,7 +28,7 @@ V1 定位（对应 V1-V3 三阶段规划的第一阶段）：
 
 | 层 | 技术 | 说明 |
 |----|------|------|
-| 桌面壳 | Wails v2.12 | WebView2（系统组件，Windows 10/11 预装） |
+| 桌面壳 | Wails v3.2 | WebView2（系统组件，Windows 10/11 预装） |
 | 后端 | Go 1.26 | 文件 IO、SQLite、原生对话框、窗口状态 |
 | 数据库 | modernc.org/sqlite | 纯 Go 实现，无 CGO，Windows 免 gcc |
 | 前端 | Vue 3.5 + TypeScript 5.6 + Vite 6 | |
@@ -39,9 +42,10 @@ V1 定位（对应 V1-V3 三阶段规划的第一阶段）：
 
 ```
 Annoti/
-├── main.go                  # Wails 入口，内嵌 frontend/dist
-├── app.go                   # App：绑定给前端的唯一服务对象
-├── wails.json               # Wails 配置
+├── main.go                  # Wails v3 入口，内嵌 frontend/dist，挂 /local/ 中间件
+├── app.go                   # App 服务：绑定给前端的唯一服务对象（ServiceStartup/Shutdown）
+├── Taskfile.yml             # Wails v3 构建任务（wails3 task build / dev）
+├── build/config.yml         # 应用元数据与开发模式配置
 ├── internal/
 │   ├── models/models.go     # 前后端共享类型（JSON tag 对齐）
 │   ├── storage/             # SQLite（db.go）+ settings.json（settings.go）+ 测试
@@ -56,14 +60,14 @@ Annoti/
 │   │   │   └── anchor.test.ts
 │   │   ├── platform/        # ★ 平台服务层
 │   │   │   ├── index.ts     # Platform 接口 + 运行时探测
-│   │   │   ├── wails.ts     # Wails 实现（调 wailsjs bindings）
+│   │   │   ├── wails.ts     # Wails 实现（调 frontend/bindings 生成绑定）
 │   │   │   └── mock.ts      # 浏览器 Mock（pnpm dev 纯浏览器可跑）
 │   │   ├── composables/     # Vue 状态：设置/文档/批注
 │   │   ├── components/      # MainLayout / TopBar / DocumentViewer /
 │   │   │                    # AnnotationList / NotePopover / SelectionToolbar
 │   │   ├── styles/          # 主题变量 + markdown 排版 + 高亮伪元素
 │   │   └── types/           # 应用层类型（与 Go models 对齐）
-│   └── wailsjs/             # wails 自动生成的 TS bindings
+│   └── bindings/            # wails3 generate bindings 生成的 TS 绑定
 └── doc/                     # 历史文档 + 本文档
 ```
 
@@ -157,7 +161,8 @@ WebView 的页面源是应用资源（`wails://`），Markdown 里的图片引�
 2. `core/resolveImages.ts` 把每处 `<img src>` 解析为绝对路径（相对路径拼文档
    目录、剥 `file://`、解码 `%20`、归一化 `./`/`../`），编码为
    `/local/<base64url(绝对路径)>`
-3. Go 侧 `internal/localres` 挂在 AssetServer 的 fallthrough Handler 上：
+3. Go 侧 `internal/localres` 经 Wails v3 的 `AssetOptions.Middleware` 旁路 `/local/`
+   （其余请求交还 Wails 默认资源服务器：内嵌资源 / 开发代理 / SPA 回退）：
    解码路径，校验为绝对路径 + 图片扩展名后用 `http.ServeFile` 放行；
    相对路径、目录穿越、非图片扩展名一律 403/404
 
@@ -177,17 +182,18 @@ go test ./...    # storage 3 例 + pack 3 例 + localres 2 例
 go vet ./...
 
 # 集成
-wails build      # → build/bin/annoti.exe
-wails dev        # 开发模式（前端热更新）
+wails3 build      # → build/bin/annoti.exe（Taskfile 任务）
+wails3 dev        # 开发模式（Go 热重建 + 前端热更新）
+wails3 generate bindings -ts -i   # Go 服务方法变更后重新生成前端绑定
 
-# 直接 go build 发布（绕过 wails 打包步骤，与外部 winres syso 配合）
-# 注意：desktop,production 标签缺一不可，否则启动即报"Wails applications
-# will not build without the correct build tags"
-go build -tags desktop,production -trimpath -ldflags "-s -w -H windowsgui" \
+# 直接 go build 发布（绕过 Taskfile，与外部 syso 配合）
+# 注意：production 标签不可缺（v3 用 production 切换内嵌资源与开发代理）
+go build -tags production -trimpath -ldflags "-s -w -H windowsgui" \
   -o build/bin/annoti.exe .
 ```
 
-版本资源：`winres/winres.json` 经 `go-winres simply --arch amd64` 生成
+版本资源：`build/windows/info.json`（+ `icon.ico` / `wails.exe.manifest`）经
+`wails3 generate syso -arch amd64 ... -out rsrc_windows_amd64.syso` 生成
 `rsrc_windows_amd64.syso`（产品名 / 版本 / 版权 / 图标 / 清单，go build 自动链接）。
 
 纯浏览器开发（不起 Wails）：`cd frontend && pnpm dev`，自动落到 mock 平台，
@@ -206,3 +212,21 @@ go build -tags desktop,production -trimpath -ldflags "-s -w -H windowsgui" \
   "达到 Word 审阅水平"指批注/回复/解决状态这一半
 - 旧版（Tauri）数据在 `%APPDATA%\Annoti`，V1 使用 `%APPDATA%\AnnotiV1`，
   按版本不兼容策略不迁移
+
+## 7. 2026-12 迁移到 Wails v3
+
+- **入口**：`application.New{Options: Services, Assets}` → `svc.setApp(app)` → `app.Run()`；
+  `App` 由 `Application.NewService(svc)` 注册，生命周期改为 `ServiceStartup` / `ServiceShutdown`。
+- **窗口**：主窗口在 `ServiceStartup` 内按 `settings.json` 的几何创建（`WindowXY` / `StartState`），
+  退出时在 `ServiceShutdown` 读取 `Size/Position/IsMaximised` 落盘。
+- **对话框**：`a.app.Dialog.OpenFileWithOptions(...)` / `SaveFileWithOptions(...)`；启动失败用
+  `a.app.Dialog.Error().Show()`。
+- **资源端点**：`AssetOptions{Handler: AssetFileServerFS(assets), Middleware: localResMiddleware}`，
+  中间件旁路 `/local/`，`internal/localres` 行为不变。
+- **拖拽**：`WebviewWindowOptions.EnableFileDrop` + `WindowFilesDropped` 窗口事件 → Go 发
+  `files-dropped` 自定义事件；前端 `Events.On` 过滤扩展名并调用 `OpenDocumentPath`；
+  `body[data-file-drop-target]` + `file-drop-target-active` 驱动全屏遮罩。
+- **前端绑定**：`wails3 generate bindings -ts -i` 输出 `frontend/bindings/annoti`，用
+  `@wailsio/runtime` 的 `Events`；`wailsjs/` 与 `wails.json` 已删除。
+- **构建**：`Taskfile.yml` + `build/config.yml`；`wails3 task build` 或
+  `go build -tags production`；Windows 版本资源用 `wails3 generate syso` 生成（不再使用 go-winres）。

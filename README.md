@@ -4,7 +4,7 @@ Annoti 是一个本地运行的文档批注工具（Windows 桌面应用）：�
 
 ![Annoti 主界面：文档高亮、摊开的批注便签与讨论串，右侧为批注侧栏](doc/screenshot.png)
 
-当前版本 **2.2.0-alpha**。三阶段规划（V1 → V2 → V3）基于 Wails v2，架构与设计决策：[doc/v1-architecture.md](doc/v1-architecture.md)（V1 核心）与 [doc/v2-architecture.md](doc/v2-architecture.md)（V2 增量）。
+当前版本 **2.2.0-alpha**。三阶段规划（V1 → V2 → V3）基于 Wails v3，架构与设计决策：[doc/v1-architecture.md](doc/v1-architecture.md)（V1 核心）与 [doc/v2-architecture.md](doc/v2-architecture.md)（V2 增量）。
 
 ## 功能
 
@@ -23,7 +23,7 @@ Annoti 是一个本地运行的文档批注工具（Windows 桌面应用）：�
 
 ## 技术栈
 
-- **桌面壳**：[Wails v2](https://wails.io)（Go + 系统 WebView2，不捆绑浏览器引擎）
+- **桌面壳**：[Wails v3](https://v3.wails.io)（Go + 系统 WebView2，不捆绑浏览器引擎）
 - **后端**：Go + SQLite（`modernc.org/sqlite`，纯 Go 无 CGO）
 - **前端**：Vue 3 + TypeScript + Vite；图标为内联 SVG，界面无 emoji
 - **锚点**：W3C Web Annotation 风格（文本位置 + 引文上下文，支持模糊重定位）
@@ -36,14 +36,18 @@ Annoti 是一个本地运行的文档批注工具（Windows 桌面应用）：�
 
 ## 开发
 
-环境要求：Go 1.24+、Node 20+、pnpm、[Wails CLI](https://wails.io/docs/gettingstarted/installation)（`go install github.com/wailsapp/wails/v2/cmd/wails@latest`）。
+环境要求：Go 1.26+、Node 20+、pnpm、[wails3 CLI](https://v3.wails.io)（`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0`）。
 
 ```bash
 # 安装依赖
 cd frontend && pnpm install && cd ..
 
-# 开发模式（前端热更新）
-wails dev
+# 生成前后端绑定（Go 服务方法变更后执行；已生成的 bindings 随仓库提交）
+wails3 generate bindings -ts -i
+
+# 开发模式（Go 热重建 + 前端热更新）
+wails3 dev
+# 或直接用 Task：wails3 task dev
 
 # 测试
 go test ./...                  # 后端：存储 / 交换包与合并 / 编码检测 / 本地资源端点

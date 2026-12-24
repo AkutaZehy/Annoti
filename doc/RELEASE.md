@@ -25,7 +25,7 @@ tags                        v1.0.0-delta      v2.0.0-beta … v2.0.0
 | 载体 | V1（现状） | V2 |
 |---|---|---|
 | git tag / Release | v1.0.0-delta | v2.0.0-beta → v2.0.0 |
-| winres ProductVersion | 1.0.0-delta | 2.0.0-xxx |
+| build/windows/info.json ProductVersion | 1.0.0-delta | 2.0.0-xxx |
 | .annoti.json format | version: 1 | version: 2 |
 | 数据目录 | %APPDATA%\AnnotiV1 | %APPDATA%\AnnotiV2 |
 | 维护分支 | release/v1 | V3 开工时切 release/v2 |
@@ -38,10 +38,14 @@ tags                        v1.0.0-delta      v2.0.0-beta … v2.0.0
 版本号的唯一事实来源是 git tag。正式发布前的人工准备：
 
 ```bash
-# 1. 版本收口：更新 winres/winres.json（fixed + 0409/2052 两语言块）、wails.json info、README
-# 2. 重新生成版本资源并提交（脚本会校验 syso 与 winres.json 同步）：
-#    图标源是 winres/icon.png（≤256x256，自 build/appicon.png 缩制，已入仓）
-go-winres make --arch amd64
+# 1. 版本收口：更新 build/config.yml 的 info.version、build/windows/info.json（fixed + 0409 块）、README
+# 2. 重新生成版本资源并提交（脚本会校验 syso 与 info.json 同步）：
+#    图标 build/windows/icon.ico、清单 build/windows/wails.exe.manifest 均已入仓
+wails3 generate syso -arch amd64 \
+  -icon build/windows/icon.ico \
+  -manifest build/windows/wails.exe.manifest \
+  -info build/windows/info.json \
+  -out rsrc_windows_amd64.syso
 # 3. 提交 → 打 tag → 推送：
 git add -A && git commit -m "release: vX.Y.Z"
 git tag -a vX.Y.Z -m "vX.Y.Z"
@@ -52,17 +56,20 @@ scripts/release.sh --notes build/dist/notes.md
 ```
 
 脚本流水线：预检（干净工作区 / main 或 release/\* 分支 / HEAD 恰在 tag 上 / tag 已推送）→
-版本一致性 → 文档检查 → 质量门（go test、vitest、eslint、vue-tsc+vite build）→ syso 同步校验 →
-`go build -tags desktop,production -trimpath -ldflags "-s -w -H windowsgui"` → 冒烟 → 打包 →
-`gh release create`。
+版本一致性（config.yml 与 info.json）→ 文档检查 → 质量门（go test、bindings 同步、vitest、
+eslint、vue-tsc+vite build）→ syso 同步校验 → `go build -tags production -trimpath -ldflags
+"-s -w -H windowsgui"` → 冒烟 → 打包 → `gh release create`。
 
 关键不变量：
 
 - **前端构建必须在 go build 之前**——`//go:embed all:frontend/dist`，顺序错了打包旧前端且无报错；
   脚本已固定顺序。
-- **syso 必须与 winres.json 同步**——脚本重新生成后比对工作区，不同步即中止（dry-run 自动还原）。
+- **bindings 必须与 Go 服务同步**——`wails3 generate bindings -ts -i` 重新生成后比对工作区，
+  不同步即中止（dry-run 自动还原）。
+- **syso 必须与 build/windows/info.json 同步**——脚本用 `wails3 generate syso` 重新生成后比对
+  工作区，不同步即中止（dry-run 自动还原）。
 - **冒烟** = exe 的 `VersionInfo.ProductVersion` 与 tag 一致 + 启动后主窗口标题为 `Annoti`
-  （缺构建标签的坏构建弹错误对话框，标题对不上）。**脚本通过后仍需人工双击确认一次再发布**
+  （缺 `production` 构建标签的坏构建弹错误对话框，标题对不上）。**脚本通过后仍需人工双击确认一次再发布**
   （v1.0.0-delta 事故教训）。
 - 产物：`build/dist/Annoti_<版本>_windows_amd64.zip`（zip 内含 `Annoti_<版本>/` 顶层目录：
   exe + README + LICENSE，配合各代并排安装）+ `SHA256SUMS.txt`（"签名文件"）。版本带 `-`
@@ -72,8 +79,13 @@ scripts/release.sh --notes build/dist/notes.md
 
 ## 历史事故备忘
 
+> 2026-12 起桌面壳迁移到 Wails v3：构建标签为 `production`（不再有 `desktop`），版本资源由
+> `wails3 generate syso` 生成（不再使用 go-winres / winres.json / winres/icon.png）。以下旧记录
+> 保留为当时事实，其中命令与路径已由新流水线取代。
+
 - **v1.0.0-delta 首版损坏**（2026-09-12）：手工 go build 漏了 `-tags desktop,production`，用户启动
   即弹 "Wails applications will not build…"。教训：构建命令写死在脚本、发布前必须冒烟 + 人工双击。
+  （v3 对应教训：缺 `production` 标签会让资源服务器走开发代理，同样由脚本固定与冒烟兜底。）
 - 同一事故的连锁：tag 强移重发、release 资产 clobber 重传——由此确立"tag 公开后不强移"纪律。
 - **go-winres 子命令选错**（2026-09-13 出包流水线搭建时发现）：`simply` 是简化模式，产出的 syso
   **不含 winres.json 的版本信息**（exe 属性版本为空）；必须用 `make`。且 `make` 只认 PNG/JPG

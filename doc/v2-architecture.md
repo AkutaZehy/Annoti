@@ -28,7 +28,7 @@ V2 在 V1 的 Core / Platform / UI 三层之上做加法，不推翻任何既有
 
 - **html**：以 body 为阅读主体（head 样式脚本不进入阅读视图）；DOMPurify
   额外禁 iframe/form/base/object/embed；`<a href>` 由 DocumentViewer 拦截，
-  经 Go `OpenExternal`（runtime.BrowserOpenURL）交给系统浏览器，应用内不导航。
+  经 Go `OpenExternal`（`application.Browser.OpenURL`）交给系统浏览器，应用内不导航。
 - **json**：pretty-print 改变空白但确定性成立；解析失败回退原文 + 顶部告警条。
 - **xml**：不做 pretty-print 重排——混合内容的缩进重排风险高；原文照排使
   文本流与文件完全一致，锚点天然稳定。
