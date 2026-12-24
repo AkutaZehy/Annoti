@@ -74,6 +74,6 @@ export default defineConfig([
     // 禁用 CSS 文件检查（使用自定义 CSS 变量，ESLint CSS 解析器无法正确处理）
     { ignores: ["**/*.css"] },
     // Wails 自动生成的绑定代码不参与 lint
-    { ignores: ["wailsjs/**", "dist/**"] },
+    { ignores: ["bindings/**", "dist/**"] },
     prettier,
 ]);

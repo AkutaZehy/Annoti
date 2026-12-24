@@ -3,48 +3,49 @@ package main
 import (
 	"embed"
 	"log"
+	"net/http"
+	"strings"
 
 	"annoti/internal/localres"
 
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
-func main() {
-	app := NewApp()
+// localResMiddleware 把 /local/ 请求交给本地资源端点，其余交还给 Wails
+// 默认资源服务器（内嵌前端构建产物 / 开发代理 / SPA 回退）。
+// v2 的 AssetServer.Handler 是未命中时 fallthrough；v3 的自定义 Handler 会
+// 接管整个资源服务器，这里用中间件保留 Wails 的默认行为，只旁路 /local/。
+func localResMiddleware(next http.Handler) http.Handler {
+	handler := localres.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, localres.Prefix) {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
-	err := wails.Run(&options.App{
-		Title:     "Annoti",
-		Width:     1100,
-		Height:    750,
-		MinWidth:  720,
-		MinHeight: 480,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
-			// 内嵌资源未命中的请求落到这里：/local/<base64url(绝对路径)>
-			// 用于渲染 Markdown 引用的本地图片与 EPUB 解包产物。
-			Handler: localres.Handler(),
+func main() {
+	svc := NewApp()
+
+	app := application.New(application.Options{
+		Name:        "Annoti",
+		Description: "本地文档批注工具",
+		Services: []application.Service{
+			application.NewService(svc),
 		},
-		// 拖拽文件到窗口打开（回调在 app.startup 里注册，走 doc:dropped 事件）
-		DragAndDrop: &options.DragAndDrop{
-			EnableFileDrop:     true,
-			DisableWebViewDrop: true,
-			CSSDropProperty:    "--wails-drop-target",
-		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
-		Bind:       []interface{}{app},
-		Windows: &windows.Options{
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
+		Assets: application.AssetOptions{
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: localResMiddleware,
 		},
 	})
-	if err != nil {
+	svc.setApp(app)
+
+	if err := app.Run(); err != nil {
 		log.Fatalf("Annoti 启动失败: %v", err)
 	}
 }

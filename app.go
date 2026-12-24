@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"annoti/internal/encoding"
 	"annoti/internal/epub"
@@ -22,15 +24,28 @@ import (
 
 // App 是绑定给前端的唯一服务对象。
 type App struct {
-	ctx      context.Context
+	app      *application.App
+	window   *application.WebviewWindow
 	store    *storage.Store
 	settings *storage.SettingsStore
 	initErr  error // 存储初始化失败的原因；非 nil 时绑定层拒绝服务
+
+	// 窗口几何缓存：v3 的 WindowClosing 默认监听器会先一步销毁窗口，
+	// 回调里再读 Size/Position 存在竞态（Position 可能已归零），因此
+	// 在移动 / 缩放 / 显示 / 最大化事件中缓存，关闭时直接落盘缓存值。
+	winMu       sync.Mutex
+	winState    storage.WindowState
+	hasWinState bool
 }
 
 func NewApp() *App {
 	return &App{}
 }
+
+// setApp 注入 v3 应用对象（由 main 在 application.New 之后调用）。
+func (a *App) setApp(app *application.App) { a.app = app }
+
+func (a *App) ServiceName() string { return "App" }
 
 // ready 返回存储就绪状态，初始化失败时绑定方法统一拒绝执行，
 // 把启动期错误变成可读的返回值而不是 nil 指针崩溃。
@@ -44,48 +59,136 @@ func (a *App) ready() error {
 	return nil
 }
 
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-
+// ServiceStartup 在应用启动时初始化存储与窗口（v3 服务生命周期）。
+func (a *App) ServiceStartup(_ context.Context, _ application.ServiceOptions) error {
 	store, err := storage.Open()
 	if err != nil {
 		a.initErr = fmt.Errorf("存储初始化失败: %w", err)
-		runtime.LogErrorf(ctx, "%v", a.initErr)
-		_, _ = runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
-			Type:    runtime.ErrorDialog,
-			Title:   "Annoti 无法初始化存储",
-			Message: a.initErr.Error() + "\n\n批注数据将无法读写。请检查数据目录（%APPDATA%\\AnnotiV2）的读写权限后重启应用。",
-		})
-		return // 优雅降级：窗口照常打开，绑定层经 ready() 报告同一错误
+		log.Printf("%v", a.initErr)
+		a.createWindow()
+		a.app.Dialog.Error().
+			SetTitle("Annoti 无法初始化存储").
+			SetMessage(a.initErr.Error() + "\n\n批注数据将无法读写。请检查数据目录（%APPDATA%\\AnnotiV2）的读写权限后重启应用。").
+			Show()
+		return nil // 优雅降级：窗口照常打开，绑定层经 ready() 报告同一错误
 	}
 	a.store = store
 	a.settings = storage.NewSettingsStore(store.Dir())
-
-	if w := a.settings.LoadWindow(); w != nil {
-		runtime.WindowSetSize(ctx, w.Width, w.Height)
-		runtime.WindowSetPosition(ctx, w.X, w.Y)
-		if w.Maximized {
-			runtime.WindowMaximise(ctx)
-		}
-	}
-
-	// 拖拽文件到窗口打开：拖拽监听由前端 runtime OnFileDrop 注册
-	// （不注册则 WebView2 默认导航到文件），经 OpenDocumentPath 绑定打开。
-	// Go 侧不再订阅 wails:file-drop，避免双通道重复打开。
+	a.createWindow()
+	return nil
 }
 
-func (a *App) shutdown(ctx context.Context) {
+// createWindow 按保存的窗口几何创建主窗口，并登记文件拖放转发。
+// 窗口创建必须在 ServiceStartup 内完成：此时存储已打开，可直接读取设置。
+func (a *App) createWindow() {
+	opts := application.WebviewWindowOptions{
+		Title:          "Annoti",
+		Width:          1100,
+		Height:         750,
+		MinWidth:       720,
+		MinHeight:      480,
+		EnableFileDrop: true,
+		URL:            "/",
+	}
 	if a.settings != nil {
-		w, h := runtime.WindowGetSize(ctx)
-		x, y := runtime.WindowGetPosition(ctx)
-		_ = a.settings.SaveWindow(storage.WindowState{
-			Width: w, Height: h, X: x, Y: y,
-			Maximized: runtime.WindowIsMaximised(ctx),
-		})
+		if w := a.settings.LoadWindow(); w != nil && w.Width > 0 && w.Height > 0 {
+			opts.Width, opts.Height = w.Width, w.Height
+			opts.InitialPosition = application.WindowXY
+			opts.X, opts.Y = w.X, w.Y
+			if w.Maximized {
+				opts.StartState = application.WindowStateMaximised
+			}
+			a.winMu.Lock()
+			a.winState = *w
+			a.hasWinState = true
+			a.winMu.Unlock()
+		}
 	}
+	a.window = a.app.Window.NewWithOptions(opts)
+
+	// 拖拽文件到窗口：v3 由 Go 侧窗口事件接收，转发给前端筛选/打开
+	// （扩展名白名单与打开流程仍留在前端平台层，保持单一来源）。
+	a.window.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
+		files := event.Context().DroppedFiles()
+		if len(files) > 0 {
+			a.app.Event.Emit("files-dropped", files)
+		}
+	})
+
+	// 持续缓存窗口几何；最大化时只置标记，保留上一次正常尺寸与位置。
+	for _, ev := range []events.WindowEventType{
+		events.Common.WindowDidMove,
+		events.Common.WindowDidResize,
+		events.Common.WindowUnMaximise,
+		events.Common.WindowRestore,
+	} {
+		a.window.OnWindowEvent(ev, func(*application.WindowEvent) { a.cacheWindowState() })
+	}
+	a.window.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		a.winMu.Lock()
+		has := a.hasWinState
+		a.winMu.Unlock()
+		if !has {
+			a.cacheWindowState()
+		}
+	})
+	a.window.OnWindowEvent(events.Common.WindowMaximise, func(*application.WindowEvent) {
+		a.winMu.Lock()
+		if a.hasWinState {
+			a.winState.Maximized = true
+		}
+		a.winMu.Unlock()
+	})
+	a.window.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		a.saveWindowState()
+	})
+}
+
+// cacheWindowState 读取窗口当前几何并缓存；最大化状态下保留上次正常几何。
+func (a *App) cacheWindowState() {
+	if a.window == nil {
+		return
+	}
+	if a.window.IsMaximised() {
+		a.winMu.Lock()
+		if a.hasWinState {
+			a.winState.Maximized = true
+		}
+		a.winMu.Unlock()
+		return
+	}
+	w, h := a.window.Size()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	x, y := a.window.Position()
+	a.winMu.Lock()
+	a.winState = storage.WindowState{Width: w, Height: h, X: x, Y: y, Maximized: false}
+	a.hasWinState = true
+	a.winMu.Unlock()
+}
+
+// saveWindowState 把缓存的窗口几何写入 settings.json。
+func (a *App) saveWindowState() {
+	if a.settings == nil {
+		return
+	}
+	a.winMu.Lock()
+	st, ok := a.winState, a.hasWinState
+	a.winMu.Unlock()
+	if !ok {
+		return
+	}
+	_ = a.settings.SaveWindow(st)
+}
+
+// ServiceShutdown 保存窗口几何并关闭数据库。
+func (a *App) ServiceShutdown() error {
+	a.saveWindowState()
 	if a.store != nil {
-		_ = a.store.Close()
+		return a.store.Close()
 	}
+	return nil
 }
 
 // OpenDocument 弹出文件对话框并打开文档。
@@ -94,9 +197,9 @@ func (a *App) OpenDocument() (*models.Document, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	path, err := a.app.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
 		Title: "打开文档",
-		Filters: []runtime.FileFilter{
+		Filters: []application.FileFilter{
 			{DisplayName: "所有支持的文档 (*.md; *.txt; *.html; *.json; *.xml; *.csv; *.yaml; …)", Pattern: "*.md;*.markdown;*.txt;*.text;*.html;*.htm;*.json;*.xml;*.csv;*.tsv;*.epub;*.yaml;*.yml;*.toml;*.ini;*.cfg;*.conf;*.config;*.properties;*.env;*.rst;*.adoc;*.asciidoc;*.org;*.tex;*.latex;*.diff;*.patch;*.log;*.jsonl;*.ndjson"},
 			{DisplayName: "文档 (*.md; *.txt; *.html; …)", Pattern: "*.md;*.markdown;*.txt;*.text;*.html;*.htm;*.json;*.xml;*.csv;*.tsv;*.epub"},
 			{DisplayName: "配置与数据 (*.yaml; *.yml; *.toml; *.ini; *.jsonl; …)", Pattern: "*.yaml;*.yml;*.toml;*.ini;*.cfg;*.conf;*.config;*.properties;*.env;*.jsonl;*.ndjson"},
@@ -104,7 +207,7 @@ func (a *App) OpenDocument() (*models.Document, error) {
 			{DisplayName: "EPUB 电子书 (*.epub)", Pattern: "*.epub"},
 			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
 		},
-	})
+	}).PromptForSingleSelection()
 	if err != nil {
 		return nil, fmt.Errorf("打开文件对话框失败: %w", err)
 	}
@@ -156,7 +259,7 @@ func (a *App) loadDocument(path string) (*models.Document, error) {
 	if isEpub(path) {
 		dir, err := epub.Extract(path)
 		if err != nil {
-			runtime.LogWarningf(a.ctx, "EPUB 解包失败: %v", err)
+			log.Printf("EPUB 解包失败: %v", err)
 		} else {
 			doc.LibraryPath = dir
 		}
@@ -245,13 +348,13 @@ func (a *App) ExportAnnotations(docID string) (string, error) {
 		return "", err
 	}
 
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "导出批注",
-		DefaultFilename: strings.TrimSuffix(doc.Name, filepath.Ext(doc.Name)) + ".annoti.json",
-		Filters: []runtime.FileFilter{
+	path, err := a.app.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
+		Title:    "导出批注",
+		Filename: strings.TrimSuffix(doc.Name, filepath.Ext(doc.Name)) + ".annoti.json",
+		Filters: []application.FileFilter{
 			{DisplayName: "Annoti 批注包 (*.annoti.json)", Pattern: "*.annoti.json;*.json"},
 		},
-	})
+	}).PromptForSingleSelection()
 	if err != nil {
 		return "", fmt.Errorf("保存文件对话框失败: %w", err)
 	}
@@ -274,12 +377,12 @@ func (a *App) ImportAnnotations(docID string) (*ImportResult, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	path, err := a.app.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
 		Title: "导入批注",
-		Filters: []runtime.FileFilter{
+		Filters: []application.FileFilter{
 			{DisplayName: "Annoti 批注包 (*.annoti.json; *.json)", Pattern: "*.annoti.json;*.json"},
 		},
-	})
+	}).PromptForSingleSelection()
 	if err != nil {
 		return nil, fmt.Errorf("打开文件对话框失败: %w", err)
 	}
@@ -327,7 +430,7 @@ var openableFileExts = map[string]bool{
 	".md": true, ".markdown": true, ".txt": true, ".text": true,
 	".html": true, ".htm": true, ".json": true, ".xml": true, ".csv": true,
 	".epub": true,
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+	".png":  true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
 	".svg": true, ".bmp": true, ".avif": true,
 }
 
@@ -344,7 +447,9 @@ func (a *App) OpenExternal(url string) error {
 	default:
 		return fmt.Errorf("仅支持 http(s)/file 链接: %s", url)
 	}
-	runtime.BrowserOpenURL(a.ctx, url)
+	if err := a.app.Browser.OpenURL(url); err != nil {
+		return fmt.Errorf("打开链接失败: %w", err)
+	}
 	return nil
 }
 
@@ -369,7 +474,7 @@ func (a *App) OpenDataDir() error {
 	if err := a.ready(); err != nil {
 		return err
 	}
-	if err := exec.Command("explorer", a.store.Dir()).Start(); err != nil {
+	if err := a.app.Browser.OpenFile(a.store.Dir()); err != nil {
 		return fmt.Errorf("无法打开数据目录: %w", err)
 	}
 	return nil

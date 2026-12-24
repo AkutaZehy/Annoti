@@ -28,9 +28,19 @@ export interface Platform {
   onDroppedDocument?(cb: (doc: OpenedDocument) => void): () => void;
 }
 
-/** 是否运行在 Wails 壳内（/local/ 本地资源端点只在壳内可用） */
+/** 是否运行在 Wails 壳内（/local/ 本地资源端点只在壳内可用）。
+ *  Wails v3 页面加载在 WebView2 中（window.chrome.webview 存在）且
+ *  资源源为 http://wails.localhost（dev 与生产一致）。 */
 export function inWailsShell(): boolean {
-  const w = window as unknown as { runtime?: unknown; go?: unknown };
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as {
+    chrome?: { webview?: unknown };
+    runtime?: unknown;
+    go?: unknown;
+  };
+  if (w.chrome?.webview) return true;
+  if (window.location.hostname === "wails.localhost") return true;
+  if (window.location.protocol === "wails:") return true;
   return Boolean(w.runtime || w.go);
 }
 
@@ -38,8 +48,8 @@ let instance: Platform | null = null;
 
 export function getPlatform(): Platform {
   if (!instance) {
-    // Wails v2 运行时注入 window.runtime / window.go；
-    // wailsjs 生成代码只在调用时访问它们，因此静态导入对浏览器构建无害。
+    // @wailsio/runtime 只在浏览器环境打印预览提示，不影响 mock；
+    // 绑定模块按宿主探测结果选择，纯浏览器开发仍走 mockPlatform。
     instance = inWailsShell() ? wailsPlatform : mockPlatform;
   }
   return instance;

@@ -1,14 +1,15 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
+import wails from "@wailsio/runtime/plugins/vite";
 import { resolve } from "path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const pkg = require("./package.json") as { version: string };
 
-// Wails dev 模式通过 `frontend:dev:serverUrl: auto` 自动探测本端口
+// Wails v3 dev 模式通过 FRONTEND_DEVSERVER_URL / WAILS_VITE_PORT 指向本服务
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), wails("./bindings")],
 
   // 应用版本（帮助→关于显示），源为 package.json
   define: {

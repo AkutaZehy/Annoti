@@ -27,7 +27,9 @@ const viewerRef = ref<InstanceType<typeof DocumentViewer> | null>(null);
 let unlistenDrop: (() => void) | null = null;
 
 // ---- 全局拖拽视觉反馈：拖文件悬停时全屏遮罩，松开即打开 ----
-// 监听独立于平台层的 OnFileDrop（runtime 已对 drop preventDefault 阻止导航）。
+// Wails v3 由窗口事件处理外部文件拖放，并给 data-file-drop-target（body）
+// 加 file-drop-target-active 类；这里保留 dragDepth 供纯浏览器 mock 使用，
+// v3 壳内即使 DOM drag 事件不触发，也由该全局类显示遮罩。
 const dragDepth = ref(0);
 
 function onDragEnter(e: DragEvent) {
@@ -40,7 +42,8 @@ function onDragLeave() {
 }
 
 function onDragOver(e: DragEvent) {
-  if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  // 外部文件拖入由 Wails v3 接管，DOM 侧不做 preventDefault
+  if (e.dataTransfer?.types.includes("Files")) return;
 }
 
 function onDropDismiss() {
@@ -282,9 +285,10 @@ const SHORTCUTS: [string, string][] = [
     </Transition>
 
     <!-- 拖拽文件悬停时的全屏提示遮罩（drop 由平台层处理，这里只做视觉）。
-         不用 Transition：快速连续拖入时 enter/leave 互撞会让 transitionend
-         永不触发、遮罩卡死在 DOM（实测踩坑）；即时显隐才符合拖拽反馈语义。 -->
-    <div v-if="dragDepth > 0" class="drop-overlay">
+         始终挂在 DOM，用可见性切换显隐：不用 Transition，快速连续拖入时
+         enter/leave 互撞会让 transitionend 永不触发、遮罩卡死（实测踩坑）；
+         Wails v3 给 body 加 file-drop-target-active 时同样显示。 -->
+    <div class="drop-overlay" :class="{ 'is-visible': dragDepth > 0 }">
       <div class="drop-frame" aria-hidden="true">
         <i class="frame-tab frame-tab-red"></i>
         <i class="frame-tab frame-tab-blue"></i>
@@ -553,6 +557,14 @@ const SHORTCUTS: [string, string][] = [
   justify-content: center;
   background: var(--bg-primary, #faf9f5);
   pointer-events: none; /* 不拦截 drop，事件穿透到平台层 */
+  visibility: hidden;
+  opacity: 0;
+}
+
+.drop-overlay.is-visible,
+:global(body.file-drop-target-active) .drop-overlay {
+  visibility: visible;
+  opacity: 1;
 }
 
 /* 内缩粗框：横竖直角；两个原色块骑在框线上，位置不对称。 */
